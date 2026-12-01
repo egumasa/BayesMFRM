@@ -4,15 +4,99 @@
 \alias{fair_scores}
 \title{Extract fair scores}
 \usage{
-fair_scores(object, summary = TRUE, ...)
+fair_scores(
+  object,
+  summary = TRUE,
+  adjust_facets = NULL,
+  standardize = FALSE,
+  reference_grid = NULL,
+  reference_weights = NULL,
+  decompose = FALSE,
+  return_draws = FALSE,
+  max_grid_cells = 10000L,
+  max_output_rows = 1000000L,
+  chunk_size = NULL,
+  ...
+)
 }
 \arguments{
-\item{object}{bmfrm_fit object}
+\item{object}{\code{bmfrm_fit} object}
 
-\item{summary}{whether to return summary or observation-level scores}
+\item{summary}{whether to return examinee-level summaries (\code{TRUE}) or row-level scores (\code{FALSE})}
+
+\item{adjust_facets}{Optional character vector of nuisance facet names to set
+to zero (defaults to \code{adjust_facets} set in \code{\link[=bmfrm]{bmfrm()}}, or auto-detects
+\code{"rater"} and \code{"interlocutor"}).}
+
+\item{standardize}{Logical; evaluate every examinee over the common reference
+grid of unadjusted facets?}
+
+\item{reference_grid}{Optional data.frame of unadjusted facet combinations.}
+
+\item{reference_weights}{Optional numeric or named-list weights over \code{reference_grid}.}
+
+\item{decompose}{Logical; include draw-matched \code{Fair - Raw} decomposition?}
+
+\item{return_draws}{Logical; attach \verb{D x P} posterior draw matrices as \code{attr(res, "draws")}?}
+
+\item{max_grid_cells}{Maximum auto-expanded reference grid cells (default \code{10000L}).}
+
+\item{max_output_rows}{Maximum row-level standardized output rows (default \code{1e6L}).}
+
+\item{chunk_size}{Optional observation chunk size for streaming evaluation.}
 
 \item{...}{unused}
 }
+\value{
+By default, one row per person. \code{mean_score} is the observed average,
+\code{mean_fair_score} the posterior mean adjusted score and \code{lower_95} and
+\code{upper_95} its credible limits. Check \code{likelihood_identified} before
+interpreting an adjustment. The limits describe an expected score.
+}
 \description{
-Extract fair scores
+Computes expected scores on the rating rubric scale after setting adjusted
+nuisance facets (and interactions involving them) to zero.
+}
+\section{Relationship to FACETS "Fair Average"}{
+
+Distinguish three quantities when comparing across software:
+\enumerate{
+\item \strong{FACETS "Fair Average"} (\code{E[Y | theta_p, item = 0, rater = 0]}):
+evaluates the nonlinear category expectation at the single reference
+origin \code{0} for all non-person facets.
+\item \strong{\code{fair_scores(fit, standardize = FALSE)}}: averages \verb{E[Y_n | theta_p, item_\{i(n)\}, rater = 0]}
+over each examinee's \emph{observed} tasks/items (retaining task difficulty
+differences if task assignment is unbalanced).
+\item \strong{\code{fair_scores(fit, standardize = TRUE)}} (recommended for cross-examinee
+comparison): averages \code{E[Y | theta_p, item_g, rater = 0]} across every
+cell \code{g} of the common reference task/item grid (\code{reference_grid},
+optionally weighted by \code{reference_weights}). By Jensen's inequality on
+the nonlinear ordinal expectation, averaging expected scores across real
+item difficulties differs slightly from evaluating a single hypothetical
+item at difficulty \code{0} (FACETS Fair Average).
+}
+}
+
+\examples{
+data(bmfrm_example)
+# These rows were computed with fair_scores(fit, standardize = TRUE).
+s <- bmfrm_example$fair
+head(s[, c("person", "mean_score", "mean_fair_score", "lower_95", "upper_95")])
+with(s, {
+  plot(mean_score, mean_fair_score, xlim = c(1, 4), ylim = c(1, 4), asp = 1,
+       xlab = "Observed average", ylab = "Common-grid expected score")
+  segments(mean_score, lower_95, mean_score, upper_95, col = "grey60")
+  abline(0, 1, lty = 2)
+  points(mean_score, mean_fair_score, pch = 16)
+})
+# Points above the diagonal have a higher expected score on the common grid.
+\donttest{
+if (check_cmdstan()) {
+  source(system.file("examples", "fit-writing.R", package = "BayesMFRM"), local = TRUE)
+  head(fair_scores(fit, standardize = TRUE))
+}
+}
+}
+\seealso{
+\code{\link[=bmfrm]{bmfrm()}} for fitting and scoring the example data.
 }

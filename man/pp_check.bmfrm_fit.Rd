@@ -9,6 +9,7 @@
   type = c("bars", "stat", "all"),
   ndraws = 200,
   seed = 123,
+  group = NULL,
   ...
 )
 }
@@ -21,8 +22,13 @@
 
 \item{seed}{random seed}
 
+\item{group}{Optional column name in the cleaned data for conditional PPC.}
+
 \item{...}{unused}
 }
 \description{
 Posterior predictive check method for bmfrm_fit objects
+}
+\seealso{
+\code{\link[=pp_bmfrm]{pp_bmfrm()}} for prior predictive simulation on a planned design.
 }

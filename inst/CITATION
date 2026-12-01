@@ -1,0 +1,13 @@
+citHeader("To cite BayesMFRM in publications use:")
+
+bibentry(
+  bibtype = "Manual",
+  title   = "BayesMFRM: Bayesian Many-Facet Rasch Models using Stan",
+  author  = c(
+    person("Masaki", "Eguchi"),
+    person("Ryuya", "Komuro")
+  ),
+  year    = "2026",
+  note    = sprintf("R package version %s", meta$Version),
+  url     = "https://github.com/egumasa/BayesMFRM"
+)

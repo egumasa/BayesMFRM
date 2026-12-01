@@ -1,0 +1,1022 @@
+---
+title: "Getting Started with BayesMFRM: Design Checks, Priors, Calibrated Diagnostics, and Reporting"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting Started with BayesMFRM: Design Checks, Priors, Calibrated Diagnostics, and Reporting}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>"
+)
+```
+
+This vignette walks through a complete Bayesian Many-Facet Rasch Model (MFRM) workflow on a realistic performance-assessment design (analytic writing or speaking rubric scoring):
+
+1. **Choosing model options** (`K`, `family`, `person_facet`, `adjust_facets`, `hierarchical`, `scale`, `local_shrinkage`, `flag_method`, `delta`) and understanding what each assumes.
+2. **Pre-estimation checks**: structural design identifiability (`check_design_bmfrm()`) and prior predictive checks (`pp_bmfrm()`).
+3. **Fitting & reading diagnostics in priority order**, with **real precomputed CmdStan outputs** for `print()`, `summary()`, `facet_fit()`, `fair_scores()`, and `summarise_bias()`.
+4. **Sensitivity analysis** across shrinkage priors and **manuscript reporting templates** (Methods and Results).
+
+---
+
+## Reading an interaction plot
+
+In a simulated four-category writing assessment, 36 writers received six
+ratings each. The fit summaries are distributed with the package. The plot
+and table below use that fit and run without CmdStan.
+
+```{r writing-intervals, fig.width=7, fig.height=4.4, fig.alt="Interaction estimates with 95 percent intervals. A rates Content more generously and Evidence more severely, and B shows the reverse pattern. Four of nine cells are flagged."}
+library(BayesMFRM)
+data(bmfrm_example)
+b <- bmfrm_example$bias
+plot_bias(b)
+b[b$flag_bias == "positive_bias",
+  c("level1", "level2", "n_observations", "bias_mean", "bfdr")]
+```
+
+For A on Content, the estimated interaction is +1.12 logits (95% credible
+interval 0.76 to 1.49). A positive interaction raises expected ratings relative
+to what the writer, criterion and rater main effects predict. Dashed lines mark
+the practical threshold. The filled symbol reports the BFDR selection across
+eligible cells. To focus on one rater while retaining the original comparison
+across nine cells, use `plot_bias(b[b$level2 == "A", ])`.
+
+### Read a compact table of estimates
+
+The six rows below give the three criterion difficulties and three rater
+severities. Each cell shows a posterior mean and its 95% equal-tailed credible
+interval in logits. The saved table can be displayed without running Stan.
+
+```{r writing-model-table}
+bmfrm_example$model_table
+```
+
+Rater C's severity is 0.31 logits above the mean of the three raters
+(95% credible interval 0.07 to 0.57). This is the rater's main effect.
+For a particular criterion, the fitted interaction can also affect the score.
+To estimate the difference between C and A directly, use
+`facet_contrasts(fit, "rater", levels = c("A", "C"))` for C minus A.
+
+```{r select-writing-table, eval=FALSE}
+tab_bmfrm(Writing = fit, facets = c("rater", "item:rater"), ci_level = 0.90,
+          file = "writing-estimates.html")
+```
+
+The footer records the model specification, rating count and diagnostic
+status. Read `no ratings` as a warning that the data contain no observation
+for that row. The `estimates` component retains the unrounded numeric values.
+
+### Predict a rating or inspect a parameter interval
+
+For writer P03 on Structure, what score should we expect if rater A assesses
+the work? With the saved writing fit, the expected score is **1.60** on the
+1–4 rubric (95% credible interval **1.18 to 2.24**). Predicting a single future
+rating includes the additional uncertainty about which integer score will be
+assigned.
+
+```{r writing-generic-predictions, eval=FALSE}
+row <- data.frame(person = "P03", item = "Structure", rater = "A")
+predict(fit, row)                                # mean expected score and interval
+predict(fit, row, type = "probs")                # probability of each score
+predict(fit, row, type = "predict", seed = 42)   # distribution of a new rating
+head(fitted(fit))                                # expected score for each fitted row
+get_facet_labels(fit$data_info, "rater")          # A, B, C
+coef(fit, parm = "rater[3]")                     # C's severity in logits
+confint(fit, parm = "rater[3]", level = 0.95)
+plot(fit)
+```
+
+```{r writing-generic-intervals, echo=FALSE, out.width="100%", fig.alt="Posterior intervals for three criteria and three raters. Structure and rater C lie above the zero reference."}
+knitr::include_graphics(system.file("help", "figures", "writing-facet-estimates.png",
+                                    package = "BayesMFRM"))
+```
+
+The lower panel reproduces the rater main effects from the table. C's mean
+and interval describe severity on the logit scale. The upper panel uses the
+same axis for criterion difficulty.
+
+### Read the rating scale, targeting, and rater fit
+
+For the same writing assessment, hold the criterion fixed at Content and vary
+the rater. The two panels answer the same question for A and B: at a given
+ability, how likely is each score?
+
+```{r writing-curves-code, eval=FALSE}
+source(system.file("examples", "fit-writing.R", package = "BayesMFRM"))
+on_content <- data.frame(item = "Content", rater = c("A", "B"))
+plot(fit, type = "category", newdata = on_content)
+p <- category_curves(fit, on_content, theta = 0)
+p[p$category == 4, c("facet_rater", "probability", "lower", "upper")]
+```
+
+```{r writing-curves-figure, echo=FALSE, out.width="100%", fig.alt="Four score probabilities over ability for Content, conditional on rater A or B."}
+knitr::include_graphics(system.file("help", "figures", "writing-category-curves.png",
+                                    package = "BayesMFRM"))
+```
+
+At zero logits, the posterior mean probability of a 4 is 0.602 with A
+(95% credible interval 0.450–0.746) and 0.043 with B (0.013–0.098).
+The bands describe uncertainty about each category probability at each
+ability. A new rating is a single integer from 1 to 4.
+
+#### Read a category probability surface
+
+Hold Content and rater A fixed. Each surface represents one possible score.
+Read along the ability axis at zero severity shift to recover A's category
+curve. Moving along the other axis asks what would happen if all adjacent
+thresholds for this profile increased or decreased together. Positive shifts
+mean stricter scoring. Score 4 becomes less likely as severity increases.
+Scores 2 and 3 reach their highest probability in the middle of the effective
+ability range, giving their surfaces ridges.
+
+```{r writing-surface, echo=FALSE, out.width="100%", fig.alt="Four coloured surfaces for Content rated by A. Scores 2 and 3 form ridges. Score 4 is most probable at high ability and low severity."}
+knitr::include_graphics(system.file("help", "figures", "writing-category-surfaces.png",
+                                    package = "BayesMFRM"))
+```
+
+```{r writing-surface-code, eval=FALSE}
+profile <- data.frame(item = "Content", rater = "A")
+plot(fit, type = "surface", newdata = profile)
+s <- category_surfaces(fit, profile, theta = 0, severity_shift = c(0, 1))
+subset(s, category == 4, select = c(severity_shift, probability, lower, upper))
+```
+
+At ability zero, the posterior mean chance of a 4 falls from 0.602 (95%
+credible interval 0.450–0.746) to 0.301 (0.161–0.473) for a one-logit
+increase in severity. The change is hypothetical. To compare A with an
+observed rater B, use B's own fitted main effect and interaction as below.
+
+#### How similar are the two raters' score probabilities?
+
+Subtract B's probability from A's within each posterior draw. Pairing the
+draws preserves the dependence between predictions made with the same fitted
+model. For this illustration, take five percentage points as the largest
+practically negligible difference. An assessment program should choose this
+margin in light of how the scores are used.
+
+```{r writing-contrast-code, eval=FALSE}
+d <- category_contrast(fit, on_content, theta = 0, margin_pp = 5)
+d[d$category %in% 3:4, c("category", "difference_pp", "lower_pp", "upper_pp",
+                          "prob_within_margin", "n_1", "n_2")]
+plot_category_contrast(fit, on_content, margin_pp = 5)
+```
+
+```{r writing-contrast-figure, echo=FALSE, out.width="100%", fig.alt="Probability differences for Content, A minus B. The top-score curve lies well above the five-point margin at ability zero."}
+knitr::include_graphics(system.file("help", "figures", "writing-category-contrast.png",
+                                    package = "BayesMFRM"))
+```
+
+At ability zero the chance of a **4** is **55.9 percentage points higher**
+with A (95% credible interval 39.2 to 71.0). None of the 4,000 paired draws
+fell within the chosen margin. For a **3**, the mean difference is **10.9
+points** (−2.4 to 23.2). This interval crosses zero, yet only **16.7%** of
+draws fall within ±5 points. The data leave appreciable differences plausible.
+The subtitle gives the number of Content ratings used in the fit (22 for A,
+26 for B). A profile with zero ratings is labeled as a model extrapolation.
+
+*Homogeneity depends on the question.* Common RSM steps describe the rubric's
+structure. Homogeneity of overall rater severity concerns the rater main
+effects across the panel. The figure answers a third, local question about
+the practical similarity of two score probabilities for a specific criterion
+and ability. It includes both severity and the fitted criterion-by-rater
+interaction. Each band and margin probability applies to one score at one
+ability. A claim about a whole rubric or panel requires a criterion covering
+all the comparisons of interest jointly. Linacre illustrates the distinction
+between shared steps and overall severity in an assessment scored by 15 judges.
+[Facets model for judgmental scoring](https://www.rasch.org/memo61.htm).
+
+```{r writing-wright-code, eval=FALSE}
+at_A <- data.frame(item = c("Content", "Evidence", "Structure"), rater = "A")
+plot_wright_map(fit, at_A)
+steps <- category_thresholds(fit, at_A)
+steps[steps$from == 3, c("facet_item", "median", "lower", "upper")]
+```
+
+```{r writing-wright-figure, echo=FALSE, out.width="100%", fig.alt="Writer abilities and nine posterior distributions of adjacent-category crossings conditional on rater A."}
+knitr::include_graphics(system.file("help", "figures", "writing-wright-map.png",
+                                    package = "BayesMFRM"))
+```
+
+For A, the median 3-to-4 crossing is −0.61 logits for Content and 1.69 for
+Evidence. A writer needs appreciably higher ability for scores 3 and 4 to be
+equally likely on Evidence. The top ticks locate the 36 writers by posterior
+mean ability. The lower ridges show uncertainty about each crossing. For a
+PCM, a binary item gets one crossing and a six-category item gets five.
+`?category_curves` fits an example with two-, four-, and six-category items.
+
+With the optional **WrightMap** package, pass the same point estimates to its
+native display. In this four-category example each row of the matrix is one
+criterion and each column is one adjacent pair. The ridgeline display above
+also retains the uncertainty in these estimates.
+
+```{r writing-wrightmap-interop, eval=FALSE}
+step_matrix <- as.matrix(stats::xtabs(median ~ facet_item + from, data = steps))
+WrightMap::wrightMap(facet_summary(fit, "person")$mean, step_matrix,
+                    label.items = rownames(step_matrix), main.title = "Writing assessment at rater A")
+```
+
+```{r writing-pathway-code, eval=FALSE}
+path <- plot_pathway_map(fit, "rater", statistic = "infit")
+print(path)
+path$data[, c("level", "n_obs", "msq", "rep_lower", "rep_upper", "ppp")]
+```
+
+```{r writing-pathway-figure, echo=FALSE, out.width="100%", fig.alt="Rater severity against observed infit, with separate intervals for severity and replicated infit."}
+knitr::include_graphics(system.file("help", "figures", "writing-pathway-map.png",
+                                    package = "BayesMFRM"))
+```
+
+C has the highest estimated severity (0.31 logits). Its observed infit is 0.93,
+within the 0.73–1.30 reference interval from replicated ratings. Severity tells
+us the direction of C's scoring tendency. Infit asks whether the ratings vary
+more or less than the model expects after accounting for that tendency. The
+vertical bar is the credible interval for severity. The horizontal bar is the
+replicated range for fit. For a draw-matched comparison use `ppp`, the posterior
+predictive probability that replicated fit exceeds realized fit, with half
+weight for ties.
+
+### Which facet differences can this design resolve?
+
+For writers, separation asks how large the spread in estimated ability is
+relative to uncertainty about an individual writer. The same calculation for
+raters concerns the spread in severity. Two raters could each fit the model
+well and still differ systematically in the scores they award.
+
+```{r writing-separation}
+facet_separation(bmfrm_example$rater, "rater")
+```
+
+The SD across three rater posterior means is 0.278 logits and the root mean
+square of their posterior SDs is 0.127. The first divided by the second gives
+separation 2.19. The corresponding EAP reliability is 0.827 and the strata
+index is 3.25. These are sample summaries of main effects. The fractional
+strata index does not imply that the three raters fall into distinct groups.
+The same EAP calculation gives reliability 0.681 for the 36 writers and
+0.861 for the three criteria. Pooling, the range of levels, and how ratings
+are assigned all affect these values.
+
+```{r writing-severity-differences, eval=FALSE}
+facet_separation(fit, "person")
+facet_separation(fit, "item")
+source(system.file("examples", "rater-contrasts.R", package = "BayesMFRM"))
+pairs[, c("reference", "comparison", "difference", "lower", "upper", "prob_positive")]
+print(contrast_plot)
+```
+
+```{r writing-rater-contrasts-figure, echo=FALSE, out.width="95%", fig.alt="Three paired rater severity differences with 95 percent credible intervals. C minus A is above zero; B minus A and C minus B cross zero."}
+knitr::include_graphics(system.file("help", "figures", "writing-rater-contrasts.png",
+                                    package = "BayesMFRM"))
+```
+
+Each point is the mean of the signed difference computed within each joint
+draw. C minus A is 0.538 logits (95% credible interval 0.103 to 0.989);
+C scores more severely on average. B minus A is 0.146 (−0.285 to 0.585),
+and C minus B is 0.392 (−0.009 to 0.816). The latter two intervals allow
+differences in either direction. Overlap with zero alone is insufficient to
+claim practical equivalence. Each interval describes one pair. The three
+comparisons share raters and draws.
+
+The default EAP reliability uses the same variance calculation as
+[`mirt::empirical_rxx(T_as_X = FALSE)`](https://philchalmers.github.io/mirt/reference/empirical_rxx.html).
+With conventional Rasch measures and their SEs from a separate calibration,
+use `facet_separation(table, "rater", method = "rasch")`. This method subtracts
+mean squared SE from the sample variance before computing separation.
+Comparisons with FACETS require matching the eligible levels, SEs and
+sample-variance convention. [FACETS Table 7](https://www.winsteps.com/facetman64/table7summarystatistics.htm)
+also reports inter-rater agreement separately.
+
+### Do raters give identical scores on the same work?
+
+For each writer and criterion, count one comparison for every pair who scored
+that work. Three raters yield three comparisons. The number of opportunities
+therefore depends on who shared assignments. The pooled rate gives each
+opportunity equal weight. The table and figure run directly from the bundled
+writing study.
+
+```{r writing-agreement, fig.width=7, fig.height=4.1, fig.alt="Observed exact agreement for three rater pairs and overall. Each observed point is within its posterior predictive interval."}
+a <- bmfrm_example$agreement
+a[, c("rater1", "rater2", "scope", "n_opportunities", "n_exact", "observed", "expected")]
+plot_rater_agreement(a)
+```
+
+A and C gave identical scores on 13 of 44 shared performances (29.5%).
+Although these raters had the clearest overall severity difference, the model
+expected them to agree on 32.3% of those assignments. B and C agreed on 11 of
+50 (22.0%) against 32.7% expected. The three pairs scored different sets of
+performances, so ordering their raw agreement rates alone says little about
+which raters could substitute for each other.
+
+Across all pairs, the observed 22.9% is near the lower end of the 95%
+predictive interval (21.4% to 37.9%). The line shows how much the observed
+rate might vary if the same assignments were rated again under the model.
+The diamond is the mean expected rate. This check uses the fitted writers and
+raters, and the intervals are pointwise.
+
+To reproduce the calculation, use `rater_agreement(fit, seed = 123)`.
+Each posterior draw yields a category distribution for each rating. Under
+conditional independence, multiplying the two raters' probabilities for each
+category and summing gives their chance of exact agreement. The predictive
+interval also accounts for discrete rating variation. When three raters score
+one performance, the replicate score for each rater is reused in both pairs
+involving that rater. If a writer produces several performances under the
+same modeled conditions, supply their shared identifier, for example
+`occasion = "essay_id"`, to align scores on the same performance.
+
+### Use the same fit in posterior, tidybayes, bayestestR and mirt
+
+To retain chain and iteration identifiers for convergence summaries, select
+the rater parameters. A positive severity means the rater tends to award lower
+scores at a given ability, holding the other main effects fixed. Where the fit
+includes an interaction, a particular criterion can depart from that tendency.
+
+```{r writing-draws-interop, eval=FALSE}
+severity <- posterior::as_draws(fit, variables = "rater")
+posterior::summarise_draws(severity)
+by_rater <- tidybayes::spread_draws(severity, rater[r])
+by_rater$label <- get_facet_labels(fit$data_info, "rater")[by_rater$r]
+```
+
+For an interaction, two questions matter. How certain are we of its direction?
+How often is it small enough to treat as negligible? In this writing study we
+use ±0.3 logits as the practical margin. A positive interaction means that the
+rater tends to award higher scores on that criterion than the main effects predict.
+
+```{r writing-interaction-draws, eval=FALSE}
+cells <- tidybayes::spread_draws(fit, itemrater[i, r])
+cells$criterion <- get_facet_labels(fit$data_info, "item")[cells$i]
+cells$rater <- get_facet_labels(fit$data_info, "rater")[cells$r]
+cell_summary <- cells %>%
+  dplyr::group_by(criterion, rater) %>%
+  dplyr::summarise(
+    median_logit = median(itemrater),
+    pd = bayestestR::p_direction(itemrater)$pd,
+    within_margin = bayestestR::rope(itemrater, range = c(-0.3, 0.3), ci = 1)$ROPE_Percentage,
+    above_margin = mean(itemrater > 0.3), .groups = "drop")
+subset(cell_summary, rater == "B")
+```
+
+For B scoring Structure, 92.75% of draws have a positive interaction, while
+67.30% lie inside the practical margin and 32.68% exceed +0.3 logits.
+`pd` gives the probability of the more frequent sign. The median identifies
+that sign. Setting `ci = 1` computes the fraction inside the region of practical
+equivalence (ROPE) across **all** draws. To screen all nine cells jointly
+under Bayesian FDR, use `summarise_bias(fit, "item:rater", delta = 0.3)`.
+
+```{r writing-interaction-plot, eval=FALSE}
+ggplot2::ggplot(subset(cells, rater == "B"), ggplot2::aes(x = itemrater, y = criterion)) +
+  ggplot2::annotate("rect", xmin = -0.3, xmax = 0.3, ymin = -Inf, ymax = Inf,
+                    fill = "#E6F0EB") +
+  ggplot2::geom_vline(xintercept = 0, colour = "grey50", linetype = "dotted") +
+  tidybayes::stat_halfeye(.width = 0.95, fill = "#548598") +
+  ggplot2::labs(title = "How does rater B score each writing criterion?",
+                subtitle = "The shaded band marks the practical margin of ±0.3 logits.",
+                x = "Criterion-by-rater interaction (logits)", y = NULL,
+                caption = "Dots show posterior medians. Lines show 95% equal-tailed intervals.") +
+  ggplot2::theme_minimal(base_size = 12)
+```
+
+```{r writing-interaction-figure, echo=FALSE, out.width="100%", fig.alt="Interaction distributions for rater B. Content lies below the practical margin and Evidence above it, while most of the Structure distribution lies inside it."}
+knitr::include_graphics(system.file("help", "figures", "writing-interaction-rope.png",
+                                    package = "BayesMFRM"))
+```
+
+For a sensitivity comparison, apply the same summaries to each refit, using
+the same facet labels and margin. When using power-scaled draws, summaries
+must incorporate the importance weights. The ordinary fractions above use
+equally weighted draws from a fitted model.
+
+To examine where adding rater B increases precision, build a four-rating
+bank. Each writer receives two criterion ratings from A and two from B.
+In the code below the gap between the curves gives B's contribution at each
+ability, conditional on the same joint posterior draw and local independence.
+
+```{r writing-mirt-interop, eval=FALSE}
+plan <- expand.grid(item = c("Content", "Evidence"), rater = c("A", "B"))
+bank <- as_mirt(fit, plan, draw = 1L)
+grid <- matrix(seq(-3, 3, by = 0.1), ncol = 1)
+a <- mirt::testinfo(bank, grid, which.items = which(plan$rater == "A"))
+both <- mirt::testinfo(bank, grid)
+matplot(grid, cbind(a, both), type = "l", lty = 1:2, col = 1:2,
+        xlab = "Ability (logits)", ylab = "Conditional test information")
+legend("topright", c("Rater A", "Raters A and B"), lty = 1:2, col = 1:2, bty = "n")
+```
+
+For uncertainty across calibrations, use `test_information(fit, plan, grid[, 1])`.
+The mirt bank contains a synthetic response template for the declared rubric
+categories. Observed-data diagnostics such as infit use the original fit.
+
+### Is B's effect on Structure negligible? Did the ratings change our evidence?
+
+In a Japanese L2 writing study, three trained raters' scores were highly
+correlated, yet they differed in which criteria they scored more severely.
+This motivates examining a particular rater and criterion together.
+[Kondo-Brown (2002)](https://doi.org/10.1191/0265532202lt218oa).
+
+Suppose an assessment team considers a criterion-by-rater interaction within
+±0.3 logits small enough to tolerate. Choose that margin from the consequences
+for scoring before inspecting the ratings. Below we also consider a tolerance
+in percentage points for the probability of receiving a passing score.
+Here the target is B's extra leniency or severity on Structure, in logits.
+The example fits the same 216 ratings with 40,000 post-warmup draws across
+four chains to estimate densities. The earlier sign summaries use 4,000 draws.
+
+```{r writing-evidence-code, eval=FALSE}
+# Requires CmdStan, bayestestR and logspline
+source(system.file("examples", "evidence-writing.R", package = "BayesMFRM"))
+```
+
+| Question | Method | Result for Structure scored by B |
+| --- | --- | --- |
+| Which effects have high posterior density? | 95% highest density interval (HDI) | −0.08 to +0.54 logits. Zero and some effects above +0.3 are plausible. |
+| How probable is a negligible effect? | ROPE mass using all draws (`rope(..., ci = 1)`) | 68.3% inside the margin, up from 63.2% under the prior. |
+| Can the team declare practical equivalence? | `equivalence_test(..., ci = 0.95, ci_method = "HDI")` | Undecided. The HDI overlaps the margin and extends beyond +0.3. An HDI fully inside supports equivalence under this rule. An HDI entirely outside rejects equivalence. |
+| Which effects gained support? | 1-support interval (`si(..., BF = 1)`) | Approximately +0.04 to +0.54 logits. Here the posterior density equals or exceeds the prior density. The threshold specifies a density ratio and implies no fixed posterior coverage. |
+| Did the ratings favor a freely varying effect over exactly zero? | Point-null BF, unrestricted / zero | 1.33. The density at zero decreased slightly. |
+| Did the ratings favor a practically important effect? | Interval BF, outside / inside the ROPE | 0.80, or 1.25 in favor of the inside. The change in odds is small. |
+
+```{r writing-evidence-figure, echo=FALSE, out.width="100%", fig.alt="Prior and posterior densities for the Structure-by-B interaction. The posterior is higher around positive effects, while its 95 percent HDI spans zero and crosses the upper ROPE boundary."}
+knitr::include_graphics(system.file("help", "figures", "writing-evidence.png",
+                                    package = "BayesMFRM"))
+```
+
+Zero lies inside the 95% HDI even though its density fell after observing the
+ratings. The interval BF answers a different question again. Dividing the
+posterior outside/inside odds (0.317/0.683) by the prior odds (0.368/0.632)
+gives about 0.80. Thus a small positive effect can gain support while the
+practical-equivalence decision remains open. In simulations of two-group
+equivalence tests, conventional thresholds yielded different false-equivalence
+rates for HDI–ROPE and interval BF decisions. Calibrating the methods to the
+same maximum false-equivalence rate gave very similar detection rates in the
+settings studied. For the writing example, report the ROPE probability, the
+interval rule and the BF with its direction so the reader can interpret each.
+[Kruschke (2018)](https://doi.org/10.1177/2515245918771304),
+[Linde et al. (2023)](https://doi.org/10.1037/met0000402) and
+[Campbell and Gustafson (2024)](https://doi.org/10.1037/met0000507).
+
+**What changes on the odds scale?** Exponentiating the interaction gives its
+multiplier on the odds of score $k+1$ versus $k$, relative to the main effects.
+Transforming the ±0.3 logit bounds gives 0.74 to 1.35 (rounded). Using their
+unrounded values selects exactly the same 68.3% of draws. But exponentiating
+the endpoints of the logit HDI gives [0.93, 1.72], whereas computing a 95% HDI
+directly on the odds scale gives [0.89, 1.67]. Both yield an undecided result
+here. Report the scale on which the HDI was computed. The support interval
+uses a posterior-to-prior density ratio, for which the Jacobian cancels under
+this one-to-one transformation. [Etz et al.](https://doi.org/10.1037/met0000660)
+and [Wagenmakers et al. (2022)](https://doi.org/10.1007/s10670-019-00209-z).
+
+The zero-sum constraints matter for the Bayes factors. The fitted Gaussian SD
+of 0.5 belongs to the four independent contrasts in the three-by-three
+interaction. Each cell has marginal prior SD
+$0.5\sqrt{(1-1/3)(1-1/3)}=1/3$. The script uses quantiles of this cell prior.
+For a hierarchical or local-shrinkage prior, obtain the corresponding cell
+from the parameter draws of `pp_bmfrm()` with the fitted priors, hierarchy,
+rubric and facet labels. A point-null Savage–Dickey comparison conditions the
+other parameters' priors on this one cell being zero. All nine cells share
+constraints. Removing the whole interaction sets four independent contrasts to
+zero. Density estimation also affects the last digits, especially in tails.
+[Single-parameter Bayes factors](https://easystats.github.io/bayestestR/reference/bayesfactor_parameters.html)
+and [support intervals](https://easystats.github.io/bayestestR/reference/si.html).
+
+### Would changing the rater change the chance of passing?
+
+Suppose a score of **3 or 4 on Structure** counts as a pass on that criterion.
+In a published essay study, Jin and Eckes found that local severity had its
+greatest impact at the boundary used for pass/fail decisions. Their model
+allowed severity to vary by boundary. Our writing RSM uses shared steps and
+one interaction shift across all adjacent logits. We can still ask how the
+fitted probabilities translate into a passing score.
+[Jin and Eckes (2026)](https://doi.org/10.1111/jedm.70054).
+
+A and B both scored Structure for 14 of the 36 writers. Take P03, the first
+such writer by ID. Predict one further Structure rating by each rater,
+conditioning on the ratings already observed for P03. For each joint
+posterior draw, add the probabilities of scores 3 and 4 for each rater,
+then take B minus A. This keeps uncertainty in the writer's ability shared
+across the two predictions. The difference includes both raters' overall
+severity and their interactions with Structure. In sparse designs the way
+raters are linked through common performances affects sensitivity to rater
+bias. [Wind and Ge (2021)](https://doi.org/10.1177/0013164420988108).
+
+```{r writing-pass-code, eval=FALSE}
+# fit_evidence comes from evidence-writing.R above
+profiles <- data.frame(person = "P03", item = "Structure", rater = c("A", "B"))
+p <- predict(fit_evidence, profiles, type = "probs", summary = FALSE)
+pass <- p[, , 3] + p[, , 4]
+colMeans(pass)                         # A, then B
+gap <- 100 * (pass[, 2] - pass[, 1])   # percentage points
+quantile(gap, c(0.025, 0.975))
+mean(abs(gap) <= 5)
+```
+
+For a minimum score of 3, the posterior mean pass probability is **13.8%
+with A and 16.4% with B**. The paired mean difference is **+2.6 percentage
+points** (95% equal-tailed interval −11.7 to +19.9). Only **57.9%** of
+draws fall within an illustrative ±5-point tolerance. At a minimum of 4,
+the pass probabilities are low for both raters (1.9% and 2.5%) and 95.4%
+of differences are within the same tolerance. These results concern a
+single criterion rating for P03. The cut score and tolerance are illustrative.
+
+```{r writing-cut-figure, echo=FALSE, out.width="100%", fig.alt="B minus A differences in P03's probability of passing Structure at three cut scores. At a cut score of 3 the interval spans differences in both directions well beyond five percentage points."}
+knitr::include_graphics(system.file("help", "figures", "writing-cut-scores.png",
+                                    package = "BayesMFRM"))
+```
+
+### Does the evidence favor one model, and which model predicts better?
+
+In the writing example, consider two **whole models** with the same interaction.
+They differ only in its Gaussian raw SD, 0.5 or $0.5/\sqrt{1.25}$ (about 0.447).
+Under the original posterior, averaging the ratio of the **normalized joint
+prior densities** on the four contrasts estimates the marginal likelihood
+ratio, tighter / original. The script gives **0.183** (Monte Carlo SE 0.0005),
+or about 5.5 to 1 in favor of the original scale. A reverse calculation using
+the tighter-prior refit in Section 7 gives 0.179 in the same orientation. The
+ratio is bounded in the forward direction for this tighter Gaussian prior.
+This calculation applies to this prior change and common likelihood. A general
+marginal-likelihood interface for arbitrary `bmfrm_fit` pairs is unavailable.
+
+For prediction, first specify who or what will be new. Holding out an entire
+examinee requires integrating over an unknown ability. When holding out one
+rating, that examinee's remaining ratings can inform their ability.
+[Merkle, Furr and Rabe-Hesketh (2019)](https://doi.org/10.1007/s11336-019-09679-0).
+
+In `sirt::data.ratings1`
+(135 examinees, 1,370 ratings), adding a Gaussian criterion-by-rater interaction
+to the main-effects model increased expected log predictive density (ELPD).
+Leaving out one rating at known facet levels gave a gain of **30.8 nats**
+(paired SE 8.7, after an exact refit of the high Pareto-$k$ case). Holding out
+whole examinees in five shared folds and scoring each examinee's ratings
+jointly gave a gain of **28.9 nats** (paired SE 7.4). Yet the RMS change in
+standardized fair scores was only **0.009 points** on the 1–4 scale. Better
+prediction can matter for rater feedback even when fair scores barely move.
+
+```{r evidence-predictive-comparison, eval=FALSE}
+# Given two converged fits on identical ratings in the same row order
+anova(fit_main, fit_interaction)
+cv_main <- cv_bmfrm(fit_main, target = "person", K_folds = 5, M = 300, seed = 42)
+cv_int <- cv_bmfrm(fit_interaction, target = "person", folds = cv_main$folds,
+                   M = 300, seed = 42)
+compare_bmfrm(main = cv_main, interaction = cv_int, score = "group")
+```
+
+Read the first row of `anova()` as the reference model with the highest ELPD.
+For example, the uncorrected main-effects model was 30.9 nats below the Gaussian
+interaction model (`elpd_diff` = −30.9, `se_diff` = 8.7). Its `high_k` count
+of 1 prompted the exact check reported above. If LOO results are already
+saved, pass them to `compare_bmfrm()` to reuse them. A Bayes factor uses the
+probability of the observed data under each model's priors.
+[Predictive comparison with loo](https://mc-stan.org/loo/reference/loo_compare.html).
+
+The six-category assessment below shows the full workflow, starting with the
+rating plan.
+
+## 1. Study Context & Model Specification Choices
+
+Suppose we analyze an analytic speaking assessment with:
+
+- **Facets**: 24 examinees (`person`), 4 analytic criteria (`item`: Content, Organization, Vocabulary, Delivery), and 4 raters (`rater`). (Custom column names such as `student`, `task`, and `judge` are equally supported via `person_facet` and `adjust_facets`.)
+- **Rubric scale**: Integer scores `1..6` (**`K = 6`**).
+- **Rating plan**: A connected, incomplete bridged block design with 8 ratings per examinee ($N = 192$ total ratings).
+- **Substantive goals**:
+  1. Estimate examinee fair scores on the 1–6 rubric scale adjusted for rater severity and standardized across all four criteria.
+  2. Evaluate rater consistency using calibrated posterior predictive $p$-values (`infit_ppp`, `outfit_ppp`) and screen for substantive rater-by-criterion bias (`item:rater`).
+
+### Summary of Key Options
+
+| Option | Choices & Default | Rationale & Assumptions |
+| --- | --- | --- |
+| `K` | Scalar integer `>= 2` or named vector (PCM) | **Always pass `K` explicitly.** Omitting `K` infers `max(score)` from observed data (emitting a message), which silently drops unobserved top categories and alters the probability model. |
+| `family` | `"rsm"` (default) vs `"pcm"` | `"rsm"` shares category step widths across all items; `"pcm"` (`threshold_facet = "item"`) allows item-specific step widths (including heterogeneous `K`). With equal category counts, include `"tau"` in `hierarchical` for partial pooling toward common steps (`tau_common`). |
+| `person_facet` & `adjust_facets` | `"person"` (default); `NULL` (auto `"rater"`/`"interlocutor"`) | Declares the unconstrained ability facet and the nuisance facets set to zero in `fair_scores()`. |
+| `hierarchical` | `person_facet` (default) vs `character(0)` or `c("person", "rater", "item:rater", "tau")` | Default `person_facet` partially pools examinee abilities, with uncertainty in the population mean and SD. Add `"rater"` or `"item:rater"` when pooling across raters/cells is appropriate; when $R \le 5$, compare against fixed marginal priors to check funnel sensitivity. |
+| `scale` in `prior()` | `"raw"` (default) vs `"marginal"` | Under sum-to-zero constraints on $J$ levels, `"raw"` sets the pre-centering SD (induced marginal SD is $\sigma\sqrt{1 - 1/J}$). `"marginal"` keeps each level's post-centering SD equal to $\sigma$ regardless of $J$. |
+| `local_shrinkage` | `"none"` (default), `"student_t"`, `"horseshoe"` | Shrinkage structure for hierarchical 2-way interactions. `"none"` shrinks isotropically; `"student_t"` (`scale = "marginal"`) provides heavier tails at the same cell SD; `"horseshoe"` (`scale = "raw"`, configurable `slab_df` and `slab_scale`) concentrates mass near zero while preserving large deviations. Note that local shrinkage precedes double centering $B = P_1 U P_2$, so large sparse deviations induce small centering offsets in neighboring cells. |
+| `flag_method` & `delta` | `flag_method = "bfdr"` (default, `fdr_thresh = 0.05`), `delta = 0` | Flags observed, likelihood-identified cells with Bayesian expected FDR $\le 0.05$ beyond practical logit threshold `delta` (cells with `n_observations == 0` are marked `"unobserved_cell"` and excluded). |
+| `save_gq` & `cache_dir` | `"minimal"` (default); `tempdir()` (default) | Keeps Stan CSVs compact by streaming quantities in R, and avoids writing into the working directory (use `tools::R_user_dir("BayesMFRM", "cache")` for persistent caching). |
+
+---
+
+## 2. Building the Rating Plan & Why Explicit `K` Matters
+
+We construct a reproducible bridged rating plan (`N = 192`) using public package functions:
+
+```{r make-plan}
+library(BayesMFRM)
+
+set.seed(2026)
+full_grid <- expand.grid(
+  person = sprintf("P%02d", 1:24),
+  item   = sprintf("I%02d", 1:4),
+  rater  = sprintf("R%02d", 1:4),
+  stringsAsFactors = FALSE
+)
+
+plan <- do.call(rbind, lapply(split(full_grid, full_grid$person), function(df) {
+  df[sample(nrow(df), 8L), , drop = FALSE]
+}))
+rownames(plan) <- NULL
+nrow(plan)
+```
+
+If a 6-point rubric happens to yield only scores `1..4` in a small sample, omitting `K` infers `K = 4` (with an explicit notification), whereas passing `K = 6` preserves the intended 6-category scale:
+
+```{r k-inference-demo}
+truncated_sample <- plan
+truncated_sample$score <- rep(1:4, length.out = nrow(truncated_sample))
+
+spec_inferred <- parse_bmfrm_formula(score ~ person + item + rater, truncated_sample)
+spec_inferred$K
+
+spec_explicit <- parse_bmfrm_formula(score ~ person + item + rater, truncated_sample, K = 6)
+spec_explicit$K
+```
+
+---
+
+## 3. Step 1: Pre-Estimation Structural Design Check
+
+Always verify algebraic likelihood identifiability **before** running MCMC. Graph connectivity alone is insufficient if facets are confounded:
+
+```{r design-check}
+# 1) Connected and full-rank bridged plan
+dc_ok <- check_design_bmfrm(score ~ person + item + rater, plan, K = 6)
+print(dc_ok)
+
+# 2) Contrast: connected graph, yet 1-to-1 item/rater confounding (rank-deficient!)
+plan_confounded <- data.frame(
+  person = rep(c("P01", "P02", "P03", "P04"), each = 2),
+  item   = rep(c("I01", "I02"), 4),
+  rater  = rep(c("R01", "R02"), 4),
+  stringsAsFactors = FALSE
+)
+dc_bad <- check_design_bmfrm(score ~ person + item + rater, plan_confounded, K = 6)
+c(connected = dc_bad$connected, identifiable = dc_bad$identifiable, nullity = dc_bad$nullity)
+```
+
+In `plan_confounded`, `connected = TRUE` yet `identifiable = FALSE` (`nullity = 1`): proper priors still yield a smooth posterior and clean $\hat{R}$, but separating `item` from `rater` (and thus computing fair scores) relies entirely on the prior.
+
+---
+
+## 4. Step 2: Prior Predictive Checks on the Rating Scale
+
+`pp_bmfrm()` is short for `prior_predict_bmfrm()`. It simulates ratings from the
+priors on your planned design. After fitting, `bayesplot::pp_check(fit)`
+compares posterior predictive ratings with the observations. Because
+adjacent-category logit SDs interact nonlinearly with the category count
+`K`, inspect the induced score distribution before fitting:
+
+```{r prior-predictive}
+# A. Weakly-informative moderate priors (calibrated for a 6-point rubric)
+priors_moderate <- c(
+  prior("normal(0, 0.5)", "mean", facet = "person"),
+  prior("lognormal(-0.5, 0.3)", "sd", facet = "person"),
+  prior("normal(0, 0.5)", "facet", facet = "item", scale = "marginal"),
+  prior("normal(0, 0.5)", "facet", facet = "rater", scale = "marginal"),
+  prior("normal(0, 1.2)", "tau", scale = "marginal")
+)
+
+# B. Overly diffuse priors (SD = 3.0 logits across all blocks)
+priors_wide <- c(
+  prior("normal(0, 3.0)", "mean", facet = "person"),
+  prior("lognormal(1.0, 0.5)", "sd", facet = "person"),
+  prior("normal(0, 3.0)", "facet", facet = "item", scale = "marginal"),
+  prior("normal(0, 3.0)", "facet", facet = "rater", scale = "marginal"),
+  prior("normal(0, 3.0)", "tau", scale = "marginal")
+)
+
+pp_mod  <- pp_bmfrm(score ~ person + item + rater, plan, K = 6,
+                    priors = priors_moderate, ndraws = 100, seed = 101)
+pp_wide <- pp_bmfrm(score ~ person + item + rater, plan, K = 6,
+                    priors = priors_wide, ndraws = 100, seed = 101)
+
+cat_prop <- function(y) round(prop.table(table(factor(y, levels = 1:6))), 3)
+rbind(
+  moderate_sd = cat_prop(pp_mod$y_rep),
+  wide_sd     = cat_prop(pp_wide$y_rep)
+)
+
+c(
+  moderate_extreme_rate = round(mean(pp_mod$y_rep %in% c(1L, 6L)), 3),
+  wide_extreme_rate     = round(mean(pp_wide$y_rep %in% c(1L, 6L)), 3)
+)
+```
+
+Notice how `priors_wide` piles probability mass onto the extreme endpoints (`1` and `6`), whereas `priors_moderate` supports interior and boundary categories plausibly.
+
+---
+
+## 5. Step 3: Fitting the Model & Inspecting Precomputed Outputs
+
+First, simulate an example dataset on `plan` and run `check_data_suitability()`:
+
+```{r simulate-data}
+sim <- simulate_bmfrm(
+  score ~ person + item + rater,
+  design = plan,
+  K = 6,
+  priors = priors_moderate,
+  seed = 202
+)
+ratings <- sim$data
+check_data_suitability(ratings, "score", c("person", "item", "rater"))
+```
+
+With CmdStan installed, fit the hierarchical RSM via `bmfrm()` (chunks calling CmdStan use `eval = FALSE` so the vignette builds without a C++ compiler on CRAN; the verbatim outputs produced by running these exact seeds are shown immediately below each chunk):
+
+```{r fit-model, eval = FALSE}
+fit_rsm <- bmfrm(
+  score ~ person + item + rater,
+  data = ratings,
+  K = 6,
+  family = "rsm",
+  priors = priors_moderate,
+  design_check = "error",
+  chains = 4,
+  cores = 4,
+  iter = 2000,
+  adapt_delta = 0.95,
+  seed = 203
+)
+
+print(fit_rsm)
+summary(fit_rsm, facets = c("item", "rater"))
+```
+
+The short overview shows how many ratings were analyzed and whether the
+design and MCMC checks passed. For the fitted assessment above:
+
+```text
+Bayesian Many-Facet Rasch Model
+score ~ person + item + rater
+Family: RSM | Categories: 6 | Ratings: 192
+Facet levels: person 24, item 4, rater 4
+Hierarchical facets: person
+Design: Identified
+MCMC: Passed | chains: 4 | max R-hat: 1.003 | divergences: 0
+```
+
+Use `formula(fit_rsm)` and `nobs(fit_rsm)` to extract the formula and rating
+count in code. `print(fit_rsm, details = TRUE)` gives the design rank and
+sampling settings. Posterior predictive checks address how well the model
+reproduces the ratings.
+
+Verbatim `summary(fit_rsm, facets = c("item", "rater"))` output:
+
+```text
+Bayesian Many-Facet Rasch Model Summary
+=======================================
+
+Formula: score ~ person + item + rater 
+Family:  rsm 
+Hierarchical facets: person 
+Observations: 192 
+Rating categories: 1 to 6 
+
+Design Identification:
+  Status: OK (structurally identifiable; rank 34/34, connected = TRUE)
+
+MCMC Diagnostics:
+  Chains: 4 
+  Total iterations: 4000 
+  Max R-hat: 1.003 
+  Min ESS (bulk): 1813.2 
+  Min ESS (tail): 2379.5 
+  Min E-BFMI: 0.766 
+  Max mean MCSE: 0.0154 
+  Maximum-depth hits (efficiency): 0 
+
+Centered step deviations (tau):
+  tau[1]:   1.59 [  0.94,   2.34]
+  tau[2]:  -0.27 [ -1.29,   0.77]
+  tau[3]:  -1.23 [ -2.19,  -0.31]
+  tau[4]:  -0.58 [ -1.28,   0.06]
+  tau[5]:   0.49 [ -0.04,   1.05]
+
+Item  Parameters:
+# A tibble: 4 x 8
+  facet level index   mean    sd     q2.5    q50   q97.5
+  <chr> <chr> <int>  <dbl> <dbl>    <dbl>  <dbl>   <dbl>
+1 item  I01       1 -0.313 0.113 -0.535   -0.310 -0.0973
+2 item  I02       2  0.261 0.136  0.00622  0.257  0.542 
+3 item  I03       3  0.376 0.153  0.0856   0.373  0.691 
+4 item  I04       4 -0.324 0.117 -0.554   -0.322 -0.104 
+
+Rater  Parameters:
+# A tibble: 4 x 8
+  facet level index   mean    sd   q2.5    q50  q97.5
+  <chr> <chr> <int>  <dbl> <dbl>  <dbl>  <dbl>  <dbl>
+1 rater R01       1 -1.72  0.216 -2.17  -1.71  -1.33 
+2 rater R02       2  0.569 0.123  0.337  0.563  0.820
+3 rater R03       3  0.649 0.139  0.387  0.644  0.936
+4 rater R04       4  0.504 0.118  0.284  0.501  0.742
+```
+
+---
+
+## 6. Step 4: Four-Stage Diagnostic Triage, Calibrated PPP Fit, & Fair Scores
+
+Evaluate every fitted model strictly in the following order:
+
+| Stage | Functions & Metrics | Action When Flagged | Misinterpretation to Avoid |
+| --- | --- | --- | --- |
+| **1. Identification** | `fit$design`, `likelihood_identified` | Fix confounded rating blocks or restrict claims strictly to identified contrasts. | *"$\hat{R} = 1.00$ means all facets are identified."* (Proper priors guarantee a posterior even on rank-deficient designs.) |
+| **2. Computation** | `summary(fit)` ($\hat{R} < 1.01$, ESS $\ge 400$, 0 divergences, E-BFMI $\ge 0.3$) | Raise `adapt_delta` (`0.98`–`0.995`), increase `iter`, or tighten diffuse priors. (`max_treedepth` hits indicate efficiency, not bias.) | *"Chains converged, so the RSM fits our rubric."* (Convergence verifies HMC integration only.) |
+| **3. Calibrated Fit** | `facet_fit()` (`infit_ppp`, `outfit_ppp`), `bayesplot::pp_check()`, `residual_cor_criteria()` | Inspect extreme `PPP` values (`< 0.025` noisy underfit; `> 0.975` muted overfit); consider PCM or interactions if rater/item distributions misfit. | Applying `|ZSTD| > 2` to raw posterior MSQ on small `n_obs` (posterior parameter variance inflates realized MSQ above `1.0`; use `PPP`). |
+| **4. Substantive** | `fair_scores(..., standardize = TRUE)`, `summarise_bias(..., delta = 0.3)` | Check `identification_basis`, `n_observations`, `bfdr`, `prob_threshold_stable`, and prior sensitivity. | Treating a bias flag as an automatic rule to discard a rater without checking `delta`, cell count, and rater-training context. |
+
+```{r postprocessing-code, eval = FALSE}
+# 1. Conditional posterior predictive check by rater (note explicit bayesplot:: namespace)
+bayesplot::pp_check(fit_rsm, group = "rater", type = "bars")
+
+# 2. Calibrated Sinharay (2006) posterior predictive p-values & reference bounds
+rater_fit <- facet_fit(fit_rsm, "rater", seed = 42)
+print(rater_fit)
+
+# 3. Cross-criterion residual correlations (pairing within person x rater)
+res_tbl  <- residuals(fit_rsm)
+crit_cor <- residual_cor_criteria(res_tbl, unit_facets = c("person", "rater"))
+
+# 4. Standardized fair scores with draw-matched rater-adjustment decomposition
+fair_std <- fair_scores(fit_rsm, adjust_facets = "rater", standardize = TRUE, decompose = TRUE)
+head(fair_std, 6)
+```
+
+Verbatim `facet_fit(fit_rsm, "rater", seed = 42)` output (`infit_ppp` and `outfit_ppp` near `0.50` confirm well-calibrated rater dispersion relative to replicated posterior predictive data):
+
+```text
+# A tibble: 4 x 21
+  facet_value label n_obs infit_ppp outfit_ppp infit_msq infit_rep_mean outfit_msq outfit_rep_mean
+        <int> <chr> <int>     <dbl>      <dbl>     <dbl>          <dbl>      <dbl>           <dbl>
+1           1 R01      56     0.505      0.682     0.982          1.00       0.808           1.00 
+2           2 R02      44     0.603      0.418     0.918          0.997      1.16            0.994
+3           3 R03      40     0.441      0.491     1.08           1.01       0.986           1.02 
+4           4 R04      52     0.617      0.603     0.921          0.996      0.851           0.994
+```
+
+Verbatim `head(fair_scores(fit_rsm, adjust_facets = "rater", standardize = TRUE, decompose = TRUE), 6)` output:
+
+```text
+# A tibble: 6 x 25
+  person n_obs mean_score mean_fair_score sd_fair_score lower_95 upper_95 likelihood_identified
+  <chr>  <int>      <dbl>           <dbl>         <dbl>    <dbl>    <dbl> <lgl>                
+1 P01        8       2.62            2.00         0.602     1.17     3.39 TRUE                 
+2 P02        8       3               2.60         0.677     1.45     3.95 TRUE                 
+3 P03        8       2.75            2.75         0.602     1.64     3.94 TRUE                 
+4 P04        8       2.12            1.53         0.400     1.09     2.56 TRUE                 
+5 P05        8       2.5             3.05         0.621     1.81     4.24 TRUE                 
+6 P06        8       2.62            2.04         0.622     1.17     3.48 TRUE                 
+```
+
+> **Relationship to FACETS "Fair Average"**: FACETS evaluates $E[Y \mid \theta_p, \text{item} = 0, \text{rater} = 0]$ at a single origin item, whereas `fair_scores(fit, standardize = TRUE)` averages expected scores across all items in `reference_grid` (removing item-assignment imbalance while respecting actual item difficulty spread).
+
+---
+
+## 7. Step 5: Rater-by-Criterion Bias Screening & Shrinkage Sensitivity
+
+When screening for `item:rater` interactions, remember the **Bayesian shrinkage trade-off**: hierarchical priors substantially reduce overall and null-cell estimation error (preventing false alarms in low-count cells) while pulling truly active biased cells toward zero. Always pair a practical logit threshold (`delta = 0.30`) with BFDR multiplicity control (`flag_method = "bfdr"`, default) and compare isotropic Gaussian vs. heavy-tailed shrinkage (`"student_t"` or `"horseshoe"`):
+
+```{r sensitivity-code, eval = FALSE}
+# Model A: Isotropic Gaussian interaction (marginal SD = 0.5)
+priors_iso <- c(
+  prior("normal(0, 1.0)", "mean", facet = "person"),
+  prior("lognormal(-0.2, 0.3)", "sd", facet = "person"),
+  prior("normal(0, 0.8)", "facet", facet = "item", scale = "marginal"),
+  prior("normal(0, 0.8)", "sd", facet = "rater", scale = "marginal"),
+  prior("normal(0, 1.2)", "tau", scale = "marginal"),
+  prior("normal(0, 0.5)", "sd", facet = "item:rater",
+        scale = "marginal", local_shrinkage = "none")
+)
+
+# Model B: Unit-variance Student-t local shrinkage (matched marginal SD = 0.5, heavier tails)
+priors_st <- priors_iso
+priors_st[[6]] <- prior("normal(0, 0.5)", "sd", facet = "item:rater",
+                        scale = "marginal", local_shrinkage = "student_t")
+
+fit_iso <- bmfrm(score ~ person + item + rater + item:rater, ratings, K = 6,
+                 hierarchical = c("person", "rater", "item:rater"),
+                 priors = priors_iso, chains = 4, cores = 4,
+                 iter = 2000, adapt_delta = 0.98, seed = 301)
+
+fit_st  <- bmfrm(score ~ person + item + rater + item:rater, ratings, K = 6,
+                 hierarchical = c("person", "rater", "item:rater"),
+                 priors = priors_st, chains = 4, cores = 4,
+                 iter = 2000, adapt_delta = 0.99, seed = 302)
+
+tab_bmfrm(Gaussian = fit_iso, `Student-t` = fit_st, facets = "rater")
+
+bias_iso <- summarise_bias(fit_iso, "item:rater", delta = 0.3)
+bias_st  <- summarise_bias(fit_st,  "item:rater", delta = 0.3)
+head(bias_iso[, c("item", "rater", "n_observations", "bias_mean", "ci_lower",
+                  "ci_upper", "prob_gt_delta", "bfdr", "flag_bias", "prob_threshold_stable")], 6)
+
+fields <- c("level1", "level2", "bias_mean", "prob_gt_delta", "prob_lt_neg_delta", "flag_bias")
+comparison <- merge(bias_iso[fields], bias_st[fields], by = c("level1", "level2"),
+                    suffixes = c("_gaussian", "_student"))
+subset(comparison, flag_bias_gaussian != flag_bias_student)
+```
+
+Verbatim `head(bias_iso, 6)` output on our null-interaction dataset (correctly finding `no_clear_bias` with high `bfdr` across all cells):
+
+```text
+# A tibble: 6 x 10
+  item  rater n_observations bias_mean ci_lower ci_upper prob_gt_delta  bfdr flag_bias     prob_threshold_stable
+  <chr> <chr>          <int>     <dbl>    <dbl>    <dbl>         <dbl> <dbl> <chr>         <lgl>          
+1 I01   R01               14    0.0786   -0.208    0.554       0.113   0.850 no_clear_bias TRUE           
+2 I02   R01               14    0.0862   -0.187    0.547       0.109   0.856 no_clear_bias TRUE           
+3 I03   R01               15   -0.0381   -0.417    0.266       0.0185  0.873 no_clear_bias TRUE           
+4 I04   R01               13   -0.127    -0.652    0.153       0.00325 0.808 no_clear_bias TRUE           
+5 I01   R02               14   -0.0273   -0.339    0.234       0.00925 0.889 no_clear_bias TRUE           
+6 I02   R02               12   -0.131    -0.655    0.128       0.00175 0.818 no_clear_bias NA             
+```
+
+Read `flag_bias` with `flag_method`, the cell count and its likelihood identification. With BFDR, `decision_stable` is `NA`: the stability of the selected set has not been estimated. Separately, `prob_threshold_stable` checks whether Monte Carlo error leaves the single-cell probability on a clear side of `prob_thresh`. In row 6 the indicator was constant within a chain, so its error could not be estimated. Unobserved cells and cells with unknown or failed identification all have a withheld flag and `bfdr = NA`.
+
+---
+
+### Local power-scaling sensitivity with priorsense
+
+How much do the study conclusions depend on shrinking criterion-by-rater
+interactions towards zero? Return to the four-category writing example (36
+writers, 216 ratings). Its interaction prior is Gaussian with fixed raw scale
+0.5. The runnable example uses the four independent coordinates of the
+double-centered interaction. Treating the nine fitted cell effects as
+independent would change the prior being assessed.
+
+With the optional **priorsense** package installed, run:
+
+```{r writing-power-code, eval=FALSE}
+source(system.file("examples", "powerscale-writing.R", package = "BayesMFRM"))
+```
+
+For each posterior draw, the example evaluates the selected log prior and the
+sum of the log probabilities of the 216 observed scores. It raises **one**
+factor to a positive power $\alpha$ at a time. The log importance ratio is
+$(\alpha-1)$ times that factor's log density. The other factors retain their
+original weights. A power of 1 recovers the fitted model. For this fixed
+Gaussian prior, increasing the power reduces its SD to
+$0.5/\sqrt{\alpha}$. When scaling the likelihood, all the original priors stay
+in place. The Stan sampler's `lp__` includes the likelihood and may include
+change-of-variable terms. A different hierarchy or shrinkage prior requires
+its own log-density factor. [Method and interpretation](https://doi.org/10.1007/s11222-023-10366-5).
+
+```{r writing-power-figure, echo=FALSE, out.width="100%", fig.alt="As the interaction prior is strengthened, the mean Content by A interaction decreases and four-rating information at ability zero increases. Strengthening the likelihood moves those means in the opposite directions."}
+knitr::include_graphics(system.file("help", "figures", "writing-power-sensitivity.png",
+                                    package = "BayesMFRM"))
+```
+
+With prior powers 0.80, 1.00 and 1.25, the posterior mean interaction for
+Content scored by A was 1.205, 1.118 and 1.033 logits. A remained more
+generous on Content than predicted by the two main effects. Four-rating
+information for A and B scoring Content and Evidence at ability zero was
+2.321, 2.424 and 2.533. This result concerns the shape of the response curves
+at that ability under local independence. Both the rating plan and number
+of examinees were held fixed.
+
+Use `sensitivity` for the default local cumulative Jensen–Shannon distance
+diagnostic at powers 0.99 and 1.01. For the Content-by-A effect its prior
+and likelihood sensitivities were 0.367 and 0.415. Both exceed the
+priorsense screening threshold of 0.05. This prompts examination of the
+direction and practical size of the change. Use `scaled_means` to read the
+effects in logits or information units and inspect Pareto $k$. Across the
+displayed perturbations the largest $k$ was 0.49. Poor overlap at a proposed
+power calls for a direct refit before interpreting the estimate.
+
+For a direct check of the prior power 1.25, replace the interaction prior
+with its equivalent Gaussian on the same raw scale and sample fresh chains:
+
+```{r writing-power-refit, eval=FALSE}
+alternative <- fit$priors
+is_bias <- vapply(alternative, function(p) identical(p$class, "bias") &&
+                    identical(p$facet, "item:rater"), logical(1))
+alternative[[which(is_bias)]] <- prior(sprintf("normal(0, %.14f)", 0.5 / sqrt(1.25)),
+                                       "bias", facet = "item:rater")
+refit <- bmfrm(model, ratings, K = 4, priors = alternative, design_check = "error",
+               seed = 2410, chains = 4, cores = 2, iter = 2000, adapt_delta = 0.95,
+               cpp_options = list(PRECOMPILED_HEADERS = "false"))
+subset(summarise_bias(refit, "item:rater", delta = 0.3),
+       level1 == "Content" & level2 == "A", select = c(bias_mean, ci_lower, ci_upper))
+test_information(refit, plan, theta = 0)
+```
+
+The direct refit gave 1.045 logits for the interaction and 2.52 for information.
+The 0.013-logit gap from the reweighted interaction mean was about 2.9
+combined Monte Carlo standard errors (approximately 0.0043 logits). The
+two estimates support the same direction, with limited agreement in their
+last decimal places.
+For a decision near a practical cutoff, compare the exceedance probabilities,
+intervals and selected cells across the actual alternative priors. When
+switching from Gaussian to Student-t or horseshoe shrinkage, refit the chosen
+families and check each fit's convergence.
+
+## 8. Manuscript Reporting Templates (Methods & Results)
+
+### Methods Template
+
+> Analytic ratings ($P = 24$ examinees, $I = 4$ criteria, $R = 4$ raters, $N = 192$ observations on an explicit $K = 6$ category rubric) were analyzed with a Bayesian Many-Facet Rasch Rating Scale Model in `BayesMFRM` (v0.1.0.9008) via CmdStan. Adjacent-category log-odds were modeled as $\eta_{pir} - \tau_k = \theta_p - \beta_i - \gamma_r (+ B_{ir}) - \tau_k$, with examinee abilities partially pooled ($\theta_p \sim \mathcal{N}(\mu_\theta, \sigma_\theta^2)$) and sum-to-zero constraints imposed on criteria, raters, step deviations, and two-way interactions. Prior to estimation, algebraic likelihood identifiability was verified (`check_design_bmfrm()`) and prior predictive simulations (`pp_bmfrm()`) confirmed plausible category coverage without extreme-category pileup. Posterior sampling used 4 Markov chains (1,000 warmup + 1,000 sampling iterations per chain, `adapt_delta = 0.95`–`0.99`), requiring $\hat{R} < 1.01$, bulk and tail ESS $\ge 400$, zero divergent transitions, and E-BFMI $\ge 0.3$. Facet fit was evaluated via Sinharay (2006) posterior predictive $p$-values (`facet_fit()`), and rater-by-criterion bias was screened at practical threshold $\delta = 0.30$ logits under Bayesian false discovery rate control ($\text{BFDR} \le 0.05$) across isotropic Gaussian and heavy-tailed Student-t shrinkage priors.
+
+### Results Template
+
+> The bridged rating design was connected and structurally identifiable (conditional likelihood rank $34/34$). All MCMC diagnostics met pre-specified criteria ($\max \hat{R} = 1.003$, minimum bulk/tail ESS $= 1{,}813 / 2{,}380$, $0$ divergences, minimum E-BFMI $= 0.77$). Conditional posterior predictive checks (`bayesplot::pp_check()`) and rater-level posterior predictive fit statistics (`infit_ppp` $= 0.44\text{–}0.62$, `outfit_ppp` $= 0.42\text{–}0.68$) indicated satisfactory agreement between observed and replicated score distributions. Common-grid standardized fair scores (`fair_scores(..., standardize = TRUE)`) were likelihood-identified for all examinees, adjusting raw averages for rater severity differences ($\hat{\gamma}_r \in [-1.72, 0.65]$ logits). In the interaction analysis, [number] observed cells under Gaussian shrinkage and [number] under Student-t shrinkage satisfied $\text{BFDR} \le 0.05$ beyond $|\delta| = 0.30$ logits. [Identify any cells whose decision changed and report their effect estimates and intervals under both priors.]

@@ -1,191 +1,103 @@
-#' Cached cmdstanr fitting with hash-based validation
+#' Cached cmdstanr fitting with portable relative CSV resolution
 #'
-#' This function provides a robust caching mechanism for cmdstanr fits, with
-#' hash-based validation to ensure the cached fit matches the current model and data.
+#' Caches compiled CmdStan fits with a full model/data/sampler signature hash.
+#' Stores chain CSV paths both directly and relative to `dirname(file)` so
+#' moving or renaming a project/cache directory does not invalidate saved caches.
+#' When `seed = NULL` and `refit = "on_change"`, fresh chains are sampled rather
+#' than silently returning a previous unseeded run; pass an explicit integer
+#' `seed` (or `refit = "never"`) to reuse cached draws deterministically.
 #'
 #' @param model compiled cmdstan_model
 #' @param data list passed to model$sample()
 #' @param file path to .rds cache file
 #' @param refit one of "never", "always", "on_change"
-#' @param seed random seed
+#' @param seed random seed (`NULL` draws fresh chains under `refit = "on_change"`)
 #' @param chains number of chains
 #' @param parallel_chains number of parallel chains
 #' @param ... additional cmdstanr::sample() args
 #'
 #' @return cmdstanr fit object
 #' @export
-fit_cmdstan_cached <- function(
-  model,           # compiled cmdstan_model
-  data,            # list passed to model$sample()
-  file,            # path to .rds cache file
-  refit = c("never", "always", "on_change"),
-  seed = NULL,
-  chains = 4,
-  parallel_chains = chains,
-  ...              # additional cmdstanr::sample() args
-) {
+fit_cmdstan_cached <- function(model, data, file, refit = c("never", "always", "on_change"),
+                               seed = NULL, chains = 4, parallel_chains = chains, ...) {
   refit <- match.arg(refit)
+  dots <- list(...)
+  if (length(dots) && (is.null(names(dots)) || any(names(dots) == ""))) stop("Sampling arguments must be named")
+  if (any(c("data", "seed", "chains", "parallel_chains", "output_dir") %in% names(dots))) stop("Reserved sampling argument supplied twice")
+  ordered_dots <- if (length(dots)) dots[order(names(dots))] else list()
+  sampling <- c(list(seed = seed, chains = chains, parallel_chains = parallel_chains), ordered_dots)
+  signature <- list(schema = 3L, code = model$code(), data = data, sampling = sampling,
+                    cmdstan = tryCatch(as.character(cmdstanr::cmdstan_version()), error = function(e) NA_character_))
+  current_hash <- digest::digest(signature)
 
-  # ---- helpers ----
-  compute_hash <- function(model, data) {
-    digest::digest(list(code = model$code(), data = data))
-  }
-
-  get_model_name_safe <- function(model) {
-    md <- try(model$metadata(), silent = TRUE)
-    if (inherits(md, "try-error") || is.null(md$model_name)) {
-      return(NA_character_)
-    } else {
-      return(md$model_name)
+  can_reuse_cache <- (refit == "never") || (refit == "on_change" && !is.null(seed))
+  if (can_reuse_cache) {
+    if (file.exists(file)) {
+      obj <- tryCatch(readRDS(file), error = function(e) NULL)
+      schema_ok <- is.list(obj) && isTRUE(obj$meta$schema %in% c(2L, 3L))
+      # Schema 2/3 share identical payload fields; verify signature match
+      sig_ok <- schema_ok && (identical(obj$meta$hash, current_hash) ||
+        (identical(obj$meta$schema, 2L) &&
+         identical(obj$meta$signature[c("code", "data", "sampling", "cmdstan")],
+                   signature[c("code", "data", "sampling", "cmdstan")])))
+      if (sig_ok) {
+        files <- tryCatch(obj$fit$output_files(), error = function(e) character())
+        if (length(files) > 0L && all(file.exists(files))) {
+          message("Loading cached fit (model, data, and sampling settings unchanged).")
+          return(obj$fit)
+        }
+        # Relocate portable relative CSV paths when the cache directory moved
+        if (!is.null(obj$meta$csv_rel) && length(obj$meta$csv_rel) > 0L) {
+          relocated <- file.path(dirname(file), obj$meta$csv_rel)
+          if (all(file.exists(relocated))) {
+            message("Loading relocated cached fit from relative CSV paths.")
+            return(cmdstanr::as_cmdstan_fit(relocated))
+          }
+        }
+      }
+    }
+    if (refit == "never") {
+      stop("Cached fit cannot be verified or its output files are missing; use refit = 'on_change' or 'always'")
     }
   }
 
-  # ---- ensure parent folder exists ----
   dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
-
-  # ---- persistent CSV directory ----
   csv_dir <- file.path(dirname(file), "csv")
   dir.create(csv_dir, recursive = TRUE, showWarnings = FALSE)
-
-  # ---- current model signature ----
-  current_hash       <- compute_hash(model, data)
-  current_model_name <- get_model_name_safe(model)
-
-  # -------------------------------------------------------------------
-  # Case 1: Explicit refit = "always"
-  # -------------------------------------------------------------------
-  if (refit == "always") {
-    message("Refitting model (refit = 'always')...")
-    fit <- model$sample(
-      data = data,
-      seed = seed,
-      output_dir = csv_dir,
-      chains = chains,
-      parallel_chains = parallel_chains,
-      ...
-    )
-
-    meta <- list(
-      hash       = current_hash,
-      model_name = current_model_name
-    )
-
-    saveRDS(list(fit = fit, meta = meta), file = file)
-    return(fit)
-  }
-
-  # -------------------------------------------------------------------
-  # Case 2: Cached file exists → validate before reuse
-  # -------------------------------------------------------------------
-  if (file.exists(file)) {
-    obj <- readRDS(file)
-
-    # New-style object with meta
-    if (is.list(obj) && !is.null(obj$fit) && !is.null(obj$meta$hash)) {
-
-      cached_hash       <- obj$meta$hash
-      cached_model_name <- obj$meta$model_name %||% NA_character_
-
-      # --- safety check: model name mismatch ---
-      if (!is.na(current_model_name) &&
-          !is.na(cached_model_name) &&
-          !identical(current_model_name, cached_model_name)) {
-
-        stop(
-          "Cached file '", file, "' was created for model '", cached_model_name,
-          "', but current model is '", current_model_name, "'.\n",
-          "To avoid contamination, please use a different 'file' path or delete the old cache."
-        )
-      }
-
-      # --- safety check: hash mismatch ---
-      if (!identical(cached_hash, current_hash)) {
-        if (refit == "never") {
-          stop(
-            "Cached file '", file, "' does not match current model+data hash, ",
-            "but refit = 'never'.\n",
-            "Refusing to reuse potentially contaminated cache. ",
-            "Use refit = 'on_change' or 'always', or delete the file."
-          )
-        }
-
-        # refit == "on_change"
-        message("Model or data changed → refitting (refit = 'on_change').")
-        fit <- model$sample(
-          data = data,
-          seed = seed,
-          output_dir = csv_dir,
-          chains = chains,
-          parallel_chains = parallel_chains,
-          ...
-        )
-
-        meta <- list(
-          hash       = current_hash,
-          model_name = current_model_name
-        )
-
-        saveRDS(list(fit = fit, meta = meta), file = file)
-        return(fit)
-      }
-
-      # --- hashes match → safe to reuse ---
-      message("Loading cached fit (model & data unchanged).")
-      return(obj$fit)
-    }
-
-    # -----------------------------------------------------------------
-    # Old-style RDS: just a CmdStanMCMC object, no meta
-    # -----------------------------------------------------------------
-    if (refit == "never") {
-      message("Loading old-style cached fit (no meta; refit = 'never'). ",
-              "Cannot fully verify contamination, use with care.")
-      return(obj)
-    }
-
-    if (refit == "on_change") {
-      message("Migrating old cached fit (no meta) → wrapping & adding hash (no refit).")
-
-      # Ensure CSVs exist
-      missing <- !file.exists(obj$output_files())
-      if (any(missing)) {
-        stop("Old cached fit refers to missing CSV files. You must refit the model.")
-      }
-
-      meta <- list(
-        hash       = current_hash,
-        model_name = current_model_name
-      )
-
-      obj_new <- list(fit = obj, meta = meta)
-      saveRDS(obj_new, file = file)
-      return(obj_new$fit)
-    }
-  } else {
-    message("No cached file found → fitting model.")
-  }
-
-  # -------------------------------------------------------------------
-  # Case 3: Must refit (no cache, or migrated/invalid)
-  # -------------------------------------------------------------------
-  message("Refitting model...")
-  fit <- model$sample(
-    data = data,
-    seed = seed,
-    output_dir = csv_dir,
-    chains = chains,
-    parallel_chains = parallel_chains,
-    ...
-  )
-
-  meta <- list(
-    hash       = current_hash,
-    model_name = current_model_name
-  )
-
+  message("Fitting model and saving verified cache...")
+  fit <- do.call(model$sample, c(list(data = data, output_dir = csv_dir), sampling))
+  out_files <- tryCatch(fit$output_files(), error = function(e) character())
+  csv_rel <- if (length(out_files)) file.path("csv", basename(out_files)) else NULL
+  meta <- list(schema = 3L, hash = current_hash, signature = signature, csv_rel = csv_rel)
   saveRDS(list(fit = fit, meta = meta), file = file)
-  return(fit)
+  fit
 }
 
-# Helper for null-coalescing operator
+#' Resolve a signature-specific .rds fit cache path while honoring matching legacy caches
+#' @keywords internal
+resolve_fit_cache_file <- function(base_cache_file, code, data, seed, chains,
+                                   parallel_chains, extra_sampling = list()) {
+  ordered_extra <- if (length(extra_sampling)) extra_sampling[order(names(extra_sampling))] else list()
+  sampling <- c(list(seed = seed, chains = chains, parallel_chains = parallel_chains), ordered_extra)
+  signature <- list(
+    schema = 3L,
+    code = code,
+    data = data,
+    sampling = sampling,
+    cmdstan = tryCatch(as.character(cmdstanr::cmdstan_version()), error = function(e) NA_character_)
+  )
+  sig_hash <- digest::digest(signature)
+  stem <- tools::file_path_sans_ext(base_cache_file)
+  specific_file <- paste0(stem, "_", substr(sig_hash, 1L, 12L), ".rds")
+  if (!file.exists(specific_file) && file.exists(base_cache_file)) {
+    legacy_obj <- tryCatch(readRDS(base_cache_file), error = function(e) NULL)
+    if (is.list(legacy_obj) && isTRUE(legacy_obj$meta$schema %in% c(2L, 3L)) &&
+        identical(legacy_obj$meta$signature[c("code", "data", "sampling", "cmdstan")],
+                  signature[c("code", "data", "sampling", "cmdstan")])) {
+      return(base_cache_file)
+    }
+  }
+  specific_file
+}
+
 `%||%` <- function(x, y) if (is.null(x)) y else x

@@ -2,7 +2,7 @@
 % Please edit documentation in R/bmfrm.R
 \name{bmfrm}
 \alias{bmfrm}
-\title{Fit Bayesian Many-Facet Rasch Models}
+\title{Fit a Bayesian Many-Facet Rasch Model}
 \usage{
 bmfrm(
   formula,
@@ -10,77 +10,132 @@ bmfrm(
   K = NULL,
   priors = NULL,
   stan_file = NULL,
-  family = c("rating_scale", "partial_credit"),
+  family = c("rsm", "pcm"),
+  threshold_facet = NULL,
+  person_facet = "person",
+  adjust_facets = NULL,
   model_name = NULL,
-  cache_dir = "stan_cache",
+  cache_dir = tempdir(),
   save_csvs = TRUE,
+  save_gq = c("minimal", "full"),
+  design_check = c("warn", "error", "none"),
+  cpp_options = list(),
   refit = c("on_change", "never", "always"),
   iter = 2000,
   warmup = floor(iter/2),
   chains = 4,
   cores = getOption("mc.cores", 1L),
   seed = NULL,
+  hierarchical = person_facet,
+  obs_id = NULL,
+  rhat_max = 1.01,
+  ess_min = 400,
   ...
 )
 }
 \arguments{
-\item{formula}{R formula specifying the model (e.g., score ~ person + item + rater + rater:item)}
+\item{formula}{R formula specifying response, ability facet, main facets, and
+optional two-way interactions (e.g., \code{score ~ person + item + rater + item:rater}).}
 
-\item{data}{data.frame containing all variables in the formula}
+\item{data}{data.frame containing rating observations.}
 
-\item{K}{number of rating categories (if NULL, inferred from max(score))}
+\item{K}{Number of rating categories (\verb{1..K}): scalar integer \verb{>= 2} for RSM
+or uniform PCM, a named integer vector matching \code{threshold_facet} levels for
+heterogeneous-category PCM, or \code{NULL} (inferred from \code{max(score)}).}
 
-\item{priors}{list of prior() objects (if NULL, uses defaults)}
+\item{priors}{Optional list of \code{\link[=prior]{prior()}} specifications. Unspecified blocks
+receive \code{\link[=get_default_priors]{get_default_priors()}}.}
 
-\item{stan_file}{optional path to a hardcoded Stan file (bypasses code generation)}
+\item{stan_file}{Optional path to a custom \code{.stan} file (bypasses Stan code
+generation; \code{priors} and \code{hierarchical} cannot be supplied).}
 
-\item{family}{model family ("rating_scale" for v0.1)}
+\item{family}{Model family: \code{"rsm"} (shared step thresholds) or \code{"pcm"}
+(level-specific step thresholds on \code{threshold_facet}).}
 
-\item{model_name}{optional name for the model (auto-generated if NULL)}
+\item{threshold_facet}{Required for \code{family = "pcm"}: main facet name whose
+levels have distinct step thresholds.}
 
-\item{cache_dir}{directory for caching compiled models and fits}
+\item{person_facet}{Name of the unconstrained examinee / ability main facet in
+\code{formula} (default \code{"person"}).}
 
-\item{save_csvs}{whether to save MCMC output as CSV files}
+\item{adjust_facets}{Optional character vector of nuisance main facets (e.g.,
+\code{"rater"}, \code{"judge"}) to adjust in fair-score calculations. When \code{NULL},
+auto-detects \code{"rater"} and \code{"interlocutor"} if present.}
 
-\item{refit}{refit behavior: "never", "always", or "on_change"}
+\item{model_name}{Optional base name for compiled Stan binary caching.}
 
-\item{iter}{number of MCMC iterations}
+\item{cache_dir}{Directory for compiled Stan binaries and fit caches. Defaults
+to \code{tempdir()} (CRAN-compliant, never pollutes the working directory); pass
+\code{tools::R_user_dir("BayesMFRM", "cache")} for persistent cross-session caching.}
 
-\item{warmup}{number of warmup iterations}
+\item{save_csvs}{Logical; must remain \code{TRUE} because \code{cmdstanr} draw accessors
+read output CSVs. Use \code{save_gq = "minimal"} (default) to keep CSVs compact.}
 
-\item{chains}{number of MCMC chains}
+\item{save_gq}{Either \code{"minimal"} (default; omits observation-level Stan
+\verb{generated quantities} and streams all post-processing in R) or \code{"full"}
+(writes \code{log_lik}, \code{y_rep}, \code{mu}, \code{sigma2}, \code{mu_fair} to Stan CSVs).}
 
-\item{cores}{number of CPU cores to use}
+\item{design_check}{Structural rank check mode before fitting: \code{"warn"}
+(default), \code{"error"}, or \code{"none"}.}
 
-\item{seed}{random seed}
+\item{cpp_options}{Named list of C++ options passed to \code{cmdstanr::cmdstan_model()}.}
 
-\item{...}{additional arguments passed to cmdstanr::sample()}
+\item{refit}{Cache policy: \code{"on_change"} (default; reuses cache when a fixed
+\code{seed} is supplied and code/data/settings match), \code{"never"}, or \code{"always"}.}
+
+\item{iter}{Total iterations per chain (warmup + sampling; default \code{2000}).}
+
+\item{warmup}{Warmup iterations per chain (default \code{floor(iter / 2)}).}
+
+\item{chains}{Number of Markov chains (default \code{4}).}
+
+\item{cores}{Number of parallel chains (default \code{getOption("mc.cores", 1L)}).}
+
+\item{seed}{Optional integer RNG seed (\code{NULL} runs fresh random chains).}
+
+\item{hierarchical}{Character vector of hierarchical facets/terms. Defaults to
+\code{person_facet}. Ability estimates borrow information across people, and
+posterior draws propagate uncertainty in their population mean and SD.
+Pass \code{character(0)} for independent fixed-scale priors.}
+
+\item{obs_id}{Optional column name or length-\code{nrow(data)} vector of unique
+observation IDs for model-comparison alignment across missing-score filtering.}
+
+\item{rhat_max}{Convergence diagnostic threshold for split R-hat (default \code{1.01}).}
+
+\item{ess_min}{Convergence diagnostic minimum bulk/tail ESS (default \code{400}).}
+
+\item{...}{Additional named arguments passed to \code{CmdStanModel$sample()} (e.g.,
+\code{adapt_delta = 0.95}, \code{max_treedepth = 12}).}
 }
 \value{
-bmfrm_fit object containing the fitted model and metadata
+A \code{bmfrm_fit}. Inspect \code{fit$design$identifiable} for separation of
+facet effects by the rating plan and \code{fit$convergence} for sampler checks.
+\code{\link[=facet_summary]{facet_summary()}} reports parameter estimates, \code{\link[=fair_scores]{fair_scores()}} returns
+expected rubric scores, and \code{\link[=summarise_bias]{summarise_bias()}} examines an interaction.
 }
 \description{
-This is the main function for fitting Bayesian many-facet Rasch models using Stan.
-It provides a user-friendly interface for specifying models with multiple facets
-and optional bias terms.
+Fits Rating Scale Models (RSM) or Partial Credit Models (PCM) with arbitrary
+main facets, hierarchical partial pooling, and two-way interactions (including
+Student-t and regularized horseshoe local shrinkage) via CmdStan.
 }
 \examples{
-\dontrun{
-# Basic 3-facet model
-fit <- bmfrm(score ~ person + item + rater, data = ratings, K = 6)
-
-# Model with bias term
-fit <- bmfrm(score ~ person + item + rater + rater:item, data = ratings)
-
-# Custom priors
-priors <- c(
-  prior("normal(0, 2)", class = "theta"),
-  prior("normal(0, 1)", class = "item"),
-  prior("student_t(3, 0, 1)", class = "rater"),
-  prior("normal(0, 0.5)", class = "bias", facet = "rater:item"),
-  prior("normal(0, 3)", class = "tau")
-)
-fit <- bmfrm(score ~ person + item + rater + rater:item, 
-             data = ratings, priors = priors)
+data(bmfrm_example)
+ratings <- bmfrm_example$ratings
+model <- score ~ person + item + rater + item:rater
+check_design_bmfrm(model, ratings, K = 4)$identifiable
+# The stored fit summaries can be explored before installing CmdStan.
+plot_bias(bmfrm_example$bias)
+\donttest{
+if (check_cmdstan()) {
+  fit <- bmfrm(model, ratings, K = 4, design_check = "error",
+               seed = 2409, chains = 4, cores = 2, iter = 2000, adapt_delta = 0.95,
+               cpp_options = list(PRECOMPILED_HEADERS = "false"))
+  print(fit)
+  facet_summary(fit, "rater")       # Positive severity lowers expected scores.
+  head(fair_scores(fit, standardize = TRUE))
+  facet_fit(fit, "rater")
+  plot_bias(summarise_bias(fit, "item:rater", delta = 0.3))
+}
 }
 }

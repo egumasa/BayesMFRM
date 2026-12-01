@@ -2,19 +2,94 @@
 % Please edit documentation in R/methods.R
 \name{summarise_bias}
 \alias{summarise_bias}
-\title{Summarise bias effects (wrapper)}
+\title{Summarise two-way interaction (bias) effects with BFDR multiplicity control}
 \usage{
-summarise_bias(object, facet = NULL, prob_thresh = 0.95, ...)
+summarise_bias(
+  object,
+  facet = NULL,
+  prob_thresh = 0.95,
+  delta = 0,
+  flag_method = c("bfdr", "prob"),
+  fdr_thresh = 0.05,
+  ci_level = 0.95,
+  diagnostics = TRUE,
+  mcse_multiplier = 2,
+  ...
+)
 }
 \arguments{
-\item{object}{bmfrm_fit object}
+\item{object}{\code{bmfrm_fit} object}
 
-\item{facet}{bias facet name (if NULL, uses first bias facet)}
+\item{facet}{Two-way interaction name in either component order (defaults to first interaction).}
 
-\item{prob_thresh}{probability threshold for flagging bias}
+\item{prob_thresh}{Per-cell directional probability threshold in \verb{(0.5, 1]}
+(used for \code{flag_method = "prob"} and directional MCSE stability; default \code{0.95}).}
+
+\item{delta}{Nonnegative practical effect threshold on the logit scale (default \code{0}).}
+
+\item{flag_method}{Multiplicity rule for \code{flag_bias}: \code{"bfdr"} (default; flags
+cells with \code{bfdr <= fdr_thresh}) or \code{"prob"} (per-cell \code{prob_thresh}).}
+
+\item{fdr_thresh}{Target Bayesian false discovery rate in \verb{(0, 0.5)} when
+\code{flag_method = "bfdr"} (default \code{0.05}).}
+
+\item{ci_level}{Credible interval probability in \verb{(0, 1)} for \code{ci_lower} and
+\code{ci_upper} (default \code{0.95}; e.g., use \code{2 * prob_thresh - 1} to align two-sided
+interval bounds with one-sided \code{prob_thresh}). \code{lower_95} and \code{upper_95} are
+also retained for backward compatibility.}
+
+\item{diagnostics}{Logical; include autocorrelation-aware probability MCSE
+and decision stability columns (default \code{TRUE}).}
+
+\item{mcse_multiplier}{Positive multiplier for MCSE error bands (default \code{2}).}
 
 \item{...}{unused}
 }
+\value{
+One row per pair of facet levels. \code{bias_mean}, \code{ci_lower} and
+\code{ci_upper} describe the posterior interaction in logits. A positive value
+raises expected ratings relative to the main effects. Both screening rules
+require observations and confirmed likelihood identification. Inspect
+\code{flag_bias} for the selected rule. Withheld cells have \code{bfdr = NA} and a
+reason in \code{flag_bias}: \code{unobserved_cell}, \code{not_likelihood_identified}
+or \code{identification_unchecked}. Their posterior probabilities remain available.
+With diagnostics enabled, \code{prob_threshold_stable} and \code{prob_threshold_status}
+describe Monte Carlo precision relative to the single-cell \code{prob_thresh}.
+\code{decision_stable} and \code{decision_status} refer to the selected rule.
+For eligible BFDR cells these are \code{NA} and \code{bfdr_stability_not_assessed}.
+}
 \description{
-Summarise bias effects (wrapper)
+Summarises posterior interaction cells while accounting for structural
+likelihood identification, zero-observation cells, and multiple testing.
+}
+\details{
+\itemize{
+\item \strong{Zero-observation cells (\code{n_observations == 0})}: even when sum-to-zero
+constraints algebraically determine an unobserved cell from other cells,
+no ratings occurred in that cell; it is labeled \code{"unobserved_cell"} and
+excluded from \code{bfdr} and bias flagging.
+\item \strong{Multiplicity control (\code{flag_method = "bfdr"}, default)}: flags
+observed, likelihood-identified cells whose set-level Bayesian expected
+false discovery rate (\code{bfdr}, evaluated tie-invariantly over directional
+exceedance beyond \verb{+/-delta}) satisfies \code{bfdr <= fdr_thresh} (default \code{0.05}).
+Pass \code{flag_method = "prob"} to use per-cell unadjusted directional
+probabilities in either direction beyond \code{delta}.
+}
+}
+\examples{
+data(bmfrm_example)
+# From summarise_bias(fit, "item:rater", delta = 0.3).
+b <- bmfrm_example$bias
+b[, c("level1", "level2", "n_observations", "likelihood_identified",
+      "bias_mean", "bfdr", "flag_bias", "prob_threshold_status")]
+plot_bias(b)
+\donttest{
+if (check_cmdstan()) {
+  source(system.file("examples", "fit-writing.R", package = "BayesMFRM"), local = TRUE)
+  plot_bias(summarise_bias(fit, "item:rater", delta = 0.3))
+}
+}
+}
+\seealso{
+\code{\link[=bmfrm]{bmfrm()}} for a reproducible fit and \code{\link[=plot_bias]{plot_bias()}} for the symbols.
 }

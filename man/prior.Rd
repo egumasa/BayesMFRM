@@ -4,28 +4,64 @@
 \alias{prior}
 \title{Create a prior specification for bmfrm models}
 \usage{
-prior(spec, class, facet = NULL)
+prior(
+  spec,
+  class,
+  facet = NULL,
+  scale = c("raw", "marginal"),
+  local_shrinkage = c("none", "horseshoe", "student_t"),
+  slab_df = 4,
+  slab_scale = 2,
+  person_facet = "person"
+)
 }
 \arguments{
-\item{spec}{prior specification string (e.g., "normal(0, 2)")}
+\item{spec}{Prior distribution string (e.g., \code{"normal(0, 1)"}), validated as
+a single literal distribution call. For a population mean or SD, a numeric
+scalar fixes that parameter (SD must be positive).}
 
-\item{class}{parameter class ("theta", "item", "rater", "bias", "tau", or "facet_\if{html}{\out{<name>}}")}
+\item{class}{Parameter class:
+\itemize{
+\item \code{"facet"} (with \code{facet = "<name>"}): fixed-scale prior for any
+sum-to-zero main facet (recommended role-agnostic form; legacy aliases
+\code{"item"}, \code{"rater"}, and \code{"facet_<name>"} remain supported).
+\item \code{"theta"}: non-hierarchical ability prior when \code{person_facet} is omitted
+from \code{hierarchical}.
+\item \code{"tau"}: category step threshold prior (or common step prior in
+hierarchical PCM).
+\item \code{"bias"} (with \code{facet = "f1:f2"}): non-hierarchical two-way interaction prior.
+\item \code{"mean"}, \code{"sd"}: population mean (\code{person_facet} only) or hierarchical
+scale (\code{person_facet}, any centered main facet, \code{"tau"}, or \code{"f1:f2"}).
+}}
 
-\item{facet}{interaction facet name (required for class = "bias")}
+\item{facet}{Target facet name for \code{class = "facet"}, \code{"mean"}, \code{"sd"}, or
+two-way interaction term for \code{class = "bias"} / \code{"sd"}.}
+
+\item{scale}{Meaning of the SD for a constrained Gaussian facet, step, or
+interaction prior: \code{"raw"} (pre-centering SD) or \code{"marginal"} (post-centering
+per-level / per-cell SD; requires \code{normal(0, sd)} or hierarchical \code{class = "sd"}).}
+
+\item{local_shrinkage}{Optional local-global shrinkage structure for
+hierarchical two-way interactions (\code{class = "sd"}, \code{facet = "f1:f2"}):
+\code{"none"}, \code{"student_t"} (unit-variance Student-t mixture, df = 3), or
+\code{"horseshoe"} (regularized horseshoe in latent cell space; requires \code{scale = "raw"}).
+Note: local shrinkage acts on latent cells prior to double centering
+\verb{B = P1 U P2}, so sparse latent deviations redistribute small centering
+offsets across rows/columns of \code{B}; combine \code{delta > 0} and BFDR control in
+\code{\link[=summarise_bias]{summarise_bias()}} when screening for substantive bias.}
+
+\item{slab_df}{Positive degrees of freedom for the regularized horseshoe slab
+\code{c^2 ~ inv_gamma(slab_df / 2, slab_df * slab_scale^2 / 2)} (default \code{4}).}
+
+\item{slab_scale}{Positive scale for the regularized horseshoe slab (default
+\code{2}, yielding \code{c^2 ~ inv_gamma(2, 8)} with \code{slab_df = 4}).}
+
+\item{person_facet}{Name of the ability facet when specifying \code{class = "mean"}
+with a custom examinee column name (default \code{"person"}).}
 }
 \value{
-bmfrm_prior object
+A \code{bmfrm_prior} object.
 }
 \description{
 Create a prior specification for bmfrm models
-}
-\examples{
-# Basic priors
-prior("normal(0, 2)", class = "theta")
-prior("normal(0, 1)", class = "item")
-prior("student_t(3, 0, 1)", class = "rater")
-prior("normal(0, 3)", class = "tau")
-
-# Bias prior (requires facet specification)
-prior("normal(0, 0.5)", class = "bias", facet = "rater:item")
 }

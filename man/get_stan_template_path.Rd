@@ -2,11 +2,11 @@
 % Please edit documentation in R/stan_generation.R
 \name{get_stan_template_path}
 \alias{get_stan_template_path}
-\title{Get Stan template path}
+\title{Get Stan template path without unverified relative sibling fallbacks}
 \usage{
-get_stan_template_path()
+get_stan_template_path(family = "rsm", heterogeneous = FALSE)
 }
 \description{
-Get Stan template path
+Get Stan template path without unverified relative sibling fallbacks
 }
 \keyword{internal}
