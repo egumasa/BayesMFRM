@@ -312,6 +312,11 @@ fair_std  <- fair_scores(fit, standardize = TRUE)  # Common-item standardized fa
   - `Rscript --vanilla simulations/conquest_comparison.R` (Cross-software validation against ACER ConQuest 5.47.5)
 - **Developer & architecture notes**: [README.dev.md](README.dev.md) | **Changelog**: [NEWS.md](NEWS.md)
 
+## Authors
+
+- **Masaki Eguchi** (Maintainer; <meguchi@aoni.waseda.jp>)
+- **Ryuya Komuro** (<ryuya.komuro.c4@tohoku.ac.jp>)
+
 ## License
 
-Licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+Licensed under the [MIT License](LICENSE.md).

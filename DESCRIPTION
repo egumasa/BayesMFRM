@@ -4,9 +4,16 @@ Title: Bayesian Many-Facet Rasch Models using Stan
 Version: 0.1.0.9008
 Authors@R: c(
     person(
-      "Jane", "Doe",
-      email = "jane@example.com",
-      role = c("aut", "cre")
+      given = "Masaki",
+      family = "Eguchi",
+      email = "meguchi@aoni.waseda.jp",
+      role = c("aut", "cre", "cph")
+    ),
+    person(
+      given = "Ryuya",
+      family = "Komuro",
+      email = "ryuya.komuro.c4@tohoku.ac.jp",
+      role = c("aut", "cph")
     )
   )
 Description: An R package for Bayesian many-facet Rasch models (RSM and PCM) using Stan
@@ -15,7 +22,7 @@ Description: An R package for Bayesian many-facet Rasch models (RSM and PCM) usi
     with structural design-identifiability checks, prior and posterior predictive checks,
     FACETS-style fit and fair-score diagnostics, unified posterior prediction, and
     target-aware model comparison (PSIS-LOO and K-fold cross-validation).
-License: CC BY-NC-SA 4.0
+License: MIT + file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 Imports: 

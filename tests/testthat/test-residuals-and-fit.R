@@ -28,11 +28,15 @@ test_that("residual correlations deduplicate counts, handle NA plots, and fit/bi
   out_txt <- utils::capture.output(print(rc))
   expect_match(paste(out_txt, collapse = "\n"), "1 correlations > \\|0\\.3\\| detected")
   # Plot with NA entries and hclust must fall back cleanly instead of crashing
-  tf_pdf <- tempfile(fileext = ".pdf")
-  grDevices::pdf(tf_pdf)
-  on.exit(unlink(tf_pdf), add = TRUE)
-  expect_no_error(plot(rc, order = "hclust"))
-  grDevices::dev.off()
+  if (requireNamespace("corrplot", quietly = TRUE)) {
+    tf_pdf <- tempfile(fileext = ".pdf")
+    grDevices::pdf(tf_pdf)
+    on.exit(unlink(tf_pdf), add = TRUE)
+    expect_no_error(plot(rc, order = "hclust"))
+    grDevices::dev.off()
+  } else {
+    expect_error(plot(rc, order = "hclust"), "Package 'corrplot' is required")
+  }
 
   # 2. extract_residuals() excludes 2D basis matrices even when length(B_item) == N, and add_fit_cri_bayes checks draws
   stan_dat_2 <- list(

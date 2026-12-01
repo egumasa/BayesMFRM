@@ -2,6 +2,11 @@
 
 ## 0.1.0.9008 (Development)
 
+- Updated package metadata (`DESCRIPTION`, `LICENSE`, `LICENSE.md`, and
+  `inst/CITATION`) with authors Masaki Eguchi (maintainer) and Ryuya Komuro
+  under the MIT license, and removed obsolete legacy `test/` and `vignette/`
+  directories.
+
 - `category_surfaces()` computes posterior category probabilities over ability
   and a hypothetical severity shift. `plot(fit, type = "surface", newdata = ...)`
   displays each supported score on a common 0–1 colour scale. The writing

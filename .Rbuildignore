@@ -3,9 +3,8 @@
 ^\.Rprofile$
 ^.*\.Rproj$
 ^resources$
-^test$
-^vignette$
 ^tools$
+^LICENSE\.md$
 ^README\.dev\.md$
 ^\.Rproj\.user$
 ^\.cache$
